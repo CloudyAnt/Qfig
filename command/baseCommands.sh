@@ -205,6 +205,59 @@ function qcmds() { #? operate available commands. Usage: qcmds $commandsPrefix $
 	esac
 }
 
+function tellme() { #? Print a function's description. Usage: tellme <command>
+	if [[ $# -eq 0 || ${1-} == -h || ${1-} == --help ]]; then
+		logInfo "Usage: tellme <command>"
+		return
+	fi
+	if [[ $# -ne 1 ]]; then
+		logError "Usage: tellme <command>" >&2
+		return 1
+	fi
+
+	local sourceFile lineNumber=0 location description
+	if [[ $_CURRENT_SHELL == bash ]]; then
+		if [[ $(type -t -- "$1") == function ]]; then
+			# extdebug adds a line number and source path to declare -F.
+			location=$(shopt -s extdebug; declare -F -- "$1")
+			location=${location#"$1 "}
+			lineNumber=${location%% *}
+			sourceFile=${location#* }
+		fi
+	elif [[ $(whence -w -- "$1") == "$1: function" ]]; then
+		# zsh exposes the source file without the declaration's line number.
+		zmodload zsh/parameter || return 1
+		sourceFile=${functions_source[$1]}
+	fi
+
+	if [[ -f $sourceFile && -r $sourceFile ]]; then
+		description=$(awk -v name="$1" -v line="$lineNumber" '
+			line && NR < line { next }
+			{
+				header = $0
+				sub(/^[[:blank:]]*(function[[:blank:]]+)?/, "", header)
+				split(header, parts, /[[:blank:]({]/)
+				if (parts[1] == name &&
+				    ($0 ~ /^[[:blank:]]*function[[:blank:]]/ ||
+				     header ~ /^[^[:blank:](]+[[:blank:]]*\([[:blank:]]*\)/)) {
+					description = ""
+					if (sub(/^[^{]*\{[[:blank:]]*#\?[[:blank:]]*/, "", header)) {
+						sub(/[[:space:]]+$/, "", header)
+						description = header
+					}
+				}
+				if (line) exit
+			}
+			END { if (description != "") print description }
+		' < "$sourceFile")
+	fi
+	if [[ -z $description ]]; then
+		logError "No description found for '$1'." >&2
+		return 1
+	fi
+	printf '%s\n' "$description"
+}
+
 # Completion function for qcmds
 function _qcmds_completion() { #x completion for qcmds command
 	local subcommands="explain read edit"

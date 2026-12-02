@@ -187,6 +187,29 @@ function qcmds() { #? operate available commands. Usage: qcmds commandsPrefix su
     }
 }
 
+function tellme() { #? Print a function's description. Usage: tellme <command>
+    param([string]$command, [Alias('h')][switch]$help)
+    if ($help -or -not $command) {
+        logInfo "Usage: tellme <command>"
+        return
+    }
+    if ($args.Count) {
+        logError "Usage: tellme <command>"
+        return
+    }
+
+    # Resolve the command as which does, then read the comment in its function body.
+    $commandInfo = $ExecutionContext.InvokeCommand.GetCommand($command, 'All')
+    if ($commandInfo -is [System.Management.Automation.FunctionInfo] -and
+        $commandInfo.Definition -match '^[ \t]*#\?[ \t]*([^\r\n]+)' -and
+        $Matches[1].Trim()) {
+        $Matches[1].Trim()
+        return
+    }
+
+    logError "No description found for '$command'."
+}
+
 function editFile() { #? edit file using the prefer text editor
     param([Parameter(Mandatory)]$path)
     If ((Test-Path $path) -And (Test-Path $path -PathType Container)) {
