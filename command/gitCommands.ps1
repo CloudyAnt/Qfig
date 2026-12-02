@@ -384,7 +384,7 @@ function gpush() {
         if ($?) {
             logSuccess "Upstream branch just created"
         } Else {
-            logError "Failed to create upstream branch \e[1m$current_branch\e[0m"
+            logError "Failed to create upstream branch `e[1m$current_branch`e[0m"
         }
     }
 }
