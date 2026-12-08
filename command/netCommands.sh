@@ -36,7 +36,8 @@ function _loadShellProxySettings() { #x load saved proxy settings as data
     fi
     if [ -f "$_SAVED_NO_PROXY_FILE" ]; then
         if IFS= read -r line < "$_SAVED_NO_PROXY_FILE" || [ -n "$line" ]; then
-            export no_proxy="${line%$'\r'}"
+            line=${line%$'\r'}
+            export no_proxy="$line" NO_PROXY="$line"
         fi
     fi
 }
@@ -105,7 +106,7 @@ function shellproxy() { #? show or set proxies and no_proxy. Run shellproxy -h f
                 logError "Could not clear saved no_proxy"
                 return 1
             fi
-            unset no_proxy
+            unset no_proxy NO_PROXY
             logInfo "Unset no_proxy"
             return
             ;;
@@ -115,7 +116,7 @@ function shellproxy() { #? show or set proxies and no_proxy. Run shellproxy -h f
                 return 1
             fi
             _saveShellProxySettings "$_SAVED_NO_PROXY_FILE" "$1" || return 1
-            export no_proxy="$1"
+            export no_proxy="$1" NO_PROXY="$1"
             logSuccess "Set no_proxy=$no_proxy"
             return
             ;;

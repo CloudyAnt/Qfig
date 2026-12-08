@@ -56,6 +56,13 @@ function localip() {
 $_SAVED_PROXIES_FILE = Join-Path $_QFIG_LOCAL 'savedProxies'
 $_SAVED_NO_PROXY_FILE = Join-Path $_QFIG_LOCAL 'savedNoProxy'
 
+function Set-QfigNoProxyEnvironment($Value) { #x keep both proxy bypass variables in sync
+    $env:no_proxy = $Value
+    if (!$IsWindows) {
+        $env:NO_PROXY = $Value
+    }
+}
+
 & {
     if (Test-Path -LiteralPath $_SAVED_PROXIES_FILE -PathType Leaf) {
         foreach ($line in Get-Content -LiteralPath $_SAVED_PROXIES_FILE) {
@@ -66,7 +73,7 @@ $_SAVED_NO_PROXY_FILE = Join-Path $_QFIG_LOCAL 'savedNoProxy'
         }
     }
     if (Test-Path -LiteralPath $_SAVED_NO_PROXY_FILE -PathType Leaf) {
-        $env:no_proxy = Get-Content -LiteralPath $_SAVED_NO_PROXY_FILE -TotalCount 1
+        Set-QfigNoProxyEnvironment (Get-Content -LiteralPath $_SAVED_NO_PROXY_FILE -TotalCount 1)
     }
 }
 
@@ -123,7 +130,7 @@ Usage: shellproxy [<host>[:<port>] | -p <port> | -n <list> | -c [-n] | -nc | -h]
         }
         if ($NoProxy -or $ClearNoProxy) {
             [IO.File]::Delete($_SAVED_NO_PROXY_FILE)
-            $env:no_proxy = $null
+            Set-QfigNoProxyEnvironment $null
             logInfo 'Unset no_proxy'
         } else {
             [IO.File]::Delete($_SAVED_PROXIES_FILE)
@@ -142,7 +149,7 @@ Usage: shellproxy [<host>[:<port>] | -p <port> | -n <list> | -c [-n] | -nc | -h]
             throw 'Specify a comma-separated no_proxy list without spaces or empty entries'
         }
         Save-QfigProxySettings $_SAVED_NO_PROXY_FILE @($list)
-        $env:no_proxy = $list
+        Set-QfigNoProxyEnvironment $list
         logSuccess "Set no_proxy=$list"
         return
     }
