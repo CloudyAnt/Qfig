@@ -22,54 +22,136 @@ function flushdnscache() { #? [dscacheutil, killall] flush dns cache
 }
 
 _SAVED_PROXIES_FILE=$_QFIG_LOCAL/savedProxies
-# Load saved proxies
-if [ -f "$_SAVED_PROXIES_FILE" ]; then
-    eval $(awk -F '=' 'BEGIN { s="" } {
-        if (NF >= 2) {
-            s = s "export " $1 "=" $2 ";";
-        }
-    } END { print s }' $_SAVED_PROXIES_FILE)
-fi
+_SAVED_NO_PROXY_FILE=$_QFIG_LOCAL/savedNoProxy
 
-function shellproxy() { #? operate shell proxies. -p to set shell proxies to a port, -c to clear shell proxies
-    function _saveProxiesToFile() {
-        echo "ALL_PROXY=$ALL_PROXY" > $_SAVED_PROXIES_FILE
-        echo "http_proxy=$http_proxy" >> $_SAVED_PROXIES_FILE
-        echo "https_proxy=$https_proxy" >> $_SAVED_PROXIES_FILE
-        echo "ftp_proxy=$https_proxy" >> $_SAVED_PROXIES_FILE
-    }
-    if [ -z $1 ]; then
-        logInfo "ALL_PROXY=$ALL_PROXY"
-        logInfo "http_proxy=$http_proxy"
-        logInfo "https_proxy=$https_proxy"
-        logInfo "ftp_proxy=$ftp_proxy"
-    elif [ "-p" = $1 ]; then
-        if [[ $2 =~ [0-9]+ ]]; then
-            export ALL_PROXY=socks5://127.0.0.1:$2
-            export http_proxy=http://127.0.0.1:$2
-            export https_proxy=http://127.0.0.1:$2
-            export ftp_proxy=http://127.0.0.1:$2
-            _saveProxiesToFile
-            logSuccess "Set all proxies to: \e[1m127.0.0.1:$2\e[0m"
-        else
-            logError "Please specify a valid port"
-        fi
-    elif [ "-c" = $1 ]; then
-        unset ALL_PROXY
-        unset http_proxy
-        unset https_proxy
-        unset ftp_proxy
-        rm $_SAVED_PROXIES_FILE 2>/dev/null
-        logInfo "Unset all proxies"
-    elif [[ $1 =~ "([a-zA-Z0-9]+)(\.[a-zA-Z0-9]+)+" ]] || confirm "\e[1m$1\e[0m looks not like a valid host, continue?"; then
-        export ALL_PROXY=socks5://$1
-        export http_proxy=http://$1
-        export https_proxy=http://$1
-        export ftp_proxy=ftp://$1
-        _saveProxiesToFile
-        logSuccess "Set all proxies to: \e[1m$1\e[0m"
+function _loadShellProxySettings() { #x load saved proxy settings as data
+    local line=''
+    if [ -f "$_SAVED_PROXIES_FILE" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            line=${line%$'\r'}
+            case "$line" in
+                ALL_PROXY=*|http_proxy=*|https_proxy=*|ftp_proxy=*) export "$line" ;;
+            esac
+        done < "$_SAVED_PROXIES_FILE"
     fi
-    unset -f _saveProxiesToFile
+    if [ -f "$_SAVED_NO_PROXY_FILE" ]; then
+        if IFS= read -r line < "$_SAVED_NO_PROXY_FILE" || [ -n "$line" ]; then
+            export no_proxy="${line%$'\r'}"
+        fi
+    fi
+}
+_loadShellProxySettings
+
+function _saveShellProxySettings() { #x write and replace a saved settings file
+    local file=$1 temp
+    shift
+    if [ ! -d "$file" ] && temp=$(mktemp "$file.XXXXXX"); then
+        if printf '%s\n' "$@" > "$temp" && mv -f -- "$temp" "$file"; then
+            return 0
+        fi
+        rm -f -- "$temp"
+    fi
+    logError "Could not save proxy settings to $file"
+    return 1
+}
+
+function shellproxy() { #? show or set proxies and no_proxy. Run shellproxy -h for usage
+    local OPTIND=1 OPTARG option action='' endpoint port='' httpProxy socksProxy
+    local portPattern='^[0-9]{1,5}$'
+    local hostPattern='^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\])(:[0-9]{1,5})?$'
+    local bypassPattern='^[^,[:space:][:cntrl:]]+(,[^,[:space:][:cntrl:]]+)*$'
+
+    # Treat -n as a switch so it can take a list operand or combine with -c.
+    while getopts ':chnp:' option; do
+        case "$option" in
+            c|h|n) action+=$option ;;
+            p) action+=p; port=$OPTARG ;;
+            *) logError "Invalid arguments. Run shellproxy -h for usage"; return 1 ;;
+        esac
+    done
+    shift "$((OPTIND - 1))"
+
+    case "$action:$#" in
+        :0)
+            logInfo "ALL_PROXY=${ALL_PROXY-}"
+            logInfo "http_proxy=${http_proxy-}"
+            logInfo "https_proxy=${https_proxy-}"
+            logInfo "ftp_proxy=${ftp_proxy-}"
+            logInfo "no_proxy=${no_proxy-}"
+            return
+            ;;
+        h:0)
+            logInfo 'Usage: shellproxy [<host>[:<port>] | -p <port> | -n <list> | -c [-n] | -nc | -h]
+  No arguments       Show proxies and no_proxy
+  <host>[:<port>]    Set a proxy endpoint that supports HTTP and SOCKS5
+  -p <port>          Set a local proxy endpoint that supports HTTP and SOCKS5
+  -n <list>          Set no_proxy, e.g. localhost,127.0.0.1,.example.com
+  -c                 Clear proxies
+  -c -n, -nc         Clear no_proxy
+  -h                 Show this help'
+            return
+            ;;
+        c:0)
+            if ! rm -f -- "$_SAVED_PROXIES_FILE"; then
+                logError "Could not clear saved proxies"
+                return 1
+            fi
+            unset ALL_PROXY http_proxy https_proxy ftp_proxy
+            logInfo "Unset proxies"
+            return
+            ;;
+        cn:0|nc:0)
+            if ! rm -f -- "$_SAVED_NO_PROXY_FILE"; then
+                logError "Could not clear saved no_proxy"
+                return 1
+            fi
+            unset no_proxy
+            logInfo "Unset no_proxy"
+            return
+            ;;
+        n:1)
+            if [[ "$1" == -* || ! "$1" =~ $bypassPattern ]]; then
+                logError "Specify a comma-separated no_proxy list without spaces or empty entries"
+                return 1
+            fi
+            _saveShellProxySettings "$_SAVED_NO_PROXY_FILE" "$1" || return 1
+            export no_proxy="$1"
+            logSuccess "Set no_proxy=$no_proxy"
+            return
+            ;;
+        p:0)
+            endpoint="127.0.0.1:$port"
+            ;;
+        :1)
+            endpoint=$1
+            if [[ ! "$endpoint" =~ $hostPattern ]]; then
+                logError "Specify a host or host:port. Enclose IPv6 addresses in brackets"
+                return 1
+            fi
+            if [[ "$endpoint" == *:* && "$endpoint" != *']' ]]; then
+                port=${endpoint##*:}
+            fi
+            ;;
+        *)
+            logError "Invalid arguments. Run shellproxy -h for usage"
+            return 1
+            ;;
+    esac
+
+    if [[ "$action" == p || -n "$port" ]]; then
+        if [[ ! "$port" =~ $portPattern ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+            logError "Specify a decimal port from 1 to 65535"
+            return 1
+        fi
+        endpoint="${endpoint%:*}:$((10#$port))"
+    fi
+
+    socksProxy="socks5://$endpoint"
+    httpProxy="http://$endpoint"
+    _saveShellProxySettings "$_SAVED_PROXIES_FILE" \
+        "ALL_PROXY=$socksProxy" "http_proxy=$httpProxy" "https_proxy=$httpProxy" "ftp_proxy=$httpProxy" || return 1
+    export ALL_PROXY="$socksProxy" http_proxy="$httpProxy" https_proxy="$httpProxy" ftp_proxy="$httpProxy"
+    logSuccess "Set proxies to $endpoint"
 }
 
 #? curl directly without preoxy

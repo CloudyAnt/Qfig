@@ -53,63 +53,138 @@ function localip() {
         Write-Host "IPv6: $($ipv6 ? $ipv6 : 'N/A')" -ForegroundColor Cyan
     }
 }
-$_SAVED_PROXIES_FILE = "$_QFIG_LOCAL\savedProxies"
+$_SAVED_PROXIES_FILE = Join-Path $_QFIG_LOCAL 'savedProxies'
+$_SAVED_NO_PROXY_FILE = Join-Path $_QFIG_LOCAL 'savedNoProxy'
 
-# Load saved proxies on script load
-if (Test-Path $_SAVED_PROXIES_FILE -PathType Leaf) {
-    Get-Content $_SAVED_PROXIES_FILE | ForEach-Object {
-        $parts = $_ -split '=', 2
-        if ($parts.Count -eq 2 -and $parts[0]) {
-            Set-Item -Path "env:$($parts[0])" -Value $parts[1]
+& {
+    if (Test-Path -LiteralPath $_SAVED_PROXIES_FILE -PathType Leaf) {
+        foreach ($line in Get-Content -LiteralPath $_SAVED_PROXIES_FILE) {
+            $name, $value = $line -split '=', 2
+            if ($null -ne $value -and $name -cin 'ALL_PROXY', 'http_proxy', 'https_proxy', 'ftp_proxy') {
+                Set-Item -LiteralPath "Env:$name" -Value $value
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $_SAVED_NO_PROXY_FILE -PathType Leaf) {
+        $env:no_proxy = Get-Content -LiteralPath $_SAVED_NO_PROXY_FILE -TotalCount 1
+    }
+}
+
+function Save-QfigProxySettings($Path, [string[]]$Lines) { #x write and replace a saved settings file
+    $tempPath = "$Path.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::WriteAllLines($tempPath, $Lines)
+        [IO.File]::Move($tempPath, $Path, $true)
+    } catch {
+        throw "Could not save proxy settings to '$Path'. $($_.Exception.Message)"
+    } finally {
+        if ([IO.File]::Exists($tempPath)) {
+            [IO.File]::Delete($tempPath)
         }
     }
 }
 
-function shellproxy() { #? operate shell proxies. -p to set shell proxies to a port, -c to clear shell proxies
-    $Arg1 = $args[0]
-    $Arg2 = $args[1]
+function shellproxy() { #? show or set proxies and no_proxy. Run shellproxy -h for usage
+    [CmdletBinding(DefaultParameterSetName = 'Endpoint', PositionalBinding = $false)]
+    param(
+        [Parameter(Position = 0, ParameterSetName = 'Endpoint')]
+        [Parameter(Position = 0, ParameterSetName = 'NoProxy')]
+        [string[]]$Value,
+        [Parameter(Mandatory, ParameterSetName = 'Port')]
+        [Alias('p')][string]$Port,
+        [Parameter(Mandatory, ParameterSetName = 'NoProxy')]
+        [Alias('n')][switch]$NoProxy,
+        [Parameter(Mandatory, ParameterSetName = 'Clear')]
+        [Parameter(ParameterSetName = 'NoProxy')]
+        [Alias('c')][switch]$Clear,
+        [Parameter(Mandatory, ParameterSetName = 'ClearNoProxy')]
+        [Alias('nc', 'cn')][switch]$ClearNoProxy,
+        [Parameter(Mandatory, ParameterSetName = 'Help')]
+        [Alias('h')][switch]$Help
+    )
 
-    function _saveProxiesToFile {
-        @"
-ALL_PROXY=$env:ALL_PROXY
-http_proxy=$env:http_proxy
-https_proxy=$env:https_proxy
-ftp_proxy=$env:ftp_proxy
-"@ | Set-Content -Path $_SAVED_PROXIES_FILE
+    if ($Help) {
+        logInfo @'
+Usage: shellproxy [<host>[:<port>] | -p <port> | -n <list> | -c [-n] | -nc | -h]
+  No arguments       Show proxies and no_proxy
+  <host>[:<port>]    Set a proxy endpoint that supports HTTP and SOCKS5
+  -p <port>          Set a local proxy endpoint that supports HTTP and SOCKS5
+  -n <list>          Set no_proxy, e.g. localhost,127.0.0.1,.example.com
+  -c                 Clear proxies
+  -c -n, -nc         Clear no_proxy
+  -h                 Show this help
+'@
+        return
     }
 
-    if ([string]::IsNullOrEmpty($Arg1)) {
+    if ($Clear -or $ClearNoProxy) {
+        if ($PSBoundParameters.ContainsKey('Value')) {
+            throw 'Clear takes no value. Run shellproxy -h for usage'
+        }
+        if ($NoProxy -or $ClearNoProxy) {
+            [IO.File]::Delete($_SAVED_NO_PROXY_FILE)
+            $env:no_proxy = $null
+            logInfo 'Unset no_proxy'
+        } else {
+            [IO.File]::Delete($_SAVED_PROXIES_FILE)
+            $env:ALL_PROXY = $null
+            $env:http_proxy = $null
+            $env:https_proxy = $null
+            $env:ftp_proxy = $null
+            logInfo 'Unset proxies'
+        }
+        return
+    }
+
+    if ($NoProxy) {
+        $list = $Value -join ','
+        if ($list -like '-*' -or $list -cnotmatch '\A[^,\s\p{Cc}]+(?:,[^,\s\p{Cc}]+)*\z') {
+            throw 'Specify a comma-separated no_proxy list without spaces or empty entries'
+        }
+        Save-QfigProxySettings $_SAVED_NO_PROXY_FILE @($list)
+        $env:no_proxy = $list
+        logSuccess "Set no_proxy=$list"
+        return
+    }
+
+    if ($PSCmdlet.ParameterSetName -eq 'Port') {
+        $endpoint = "127.0.0.1:$Port"
+    } elseif (!$PSBoundParameters.ContainsKey('Value')) {
         logInfo "ALL_PROXY=$env:ALL_PROXY"
         logInfo "http_proxy=$env:http_proxy"
         logInfo "https_proxy=$env:https_proxy"
         logInfo "ftp_proxy=$env:ftp_proxy"
-    } elseif ($Arg1 -eq "-p") {
-        if ($Arg2 -match '^\d+$') {
-            $env:ALL_PROXY = "socks5://127.0.0.1:$Arg2"
-            $env:http_proxy = "http://127.0.0.1:$Arg2"
-            $env:https_proxy = "http://127.0.0.1:$Arg2"
-            $env:ftp_proxy = "http://127.0.0.1:$Arg2"
-            _saveProxiesToFile
-            logSuccess "Set all proxies to: 127.0.0.1:$Arg2"
-        } else {
-            logError "Please specify a valid port"
+        logInfo "no_proxy=$env:no_proxy"
+        return
+    } else {
+        $hostPattern = '\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\])(?::(?<port>[0-9]{1,5}))?\z'
+        if ($Value.Count -ne 1 -or $Value[0] -cnotmatch $hostPattern) {
+            throw 'Specify a host or host:port. Enclose IPv6 addresses in brackets'
         }
-    } elseif ($Arg1 -eq "-c") {
-        Remove-Item env:ALL_PROXY -ErrorAction SilentlyContinue
-        Remove-Item env:http_proxy -ErrorAction SilentlyContinue
-        Remove-Item env:https_proxy -ErrorAction SilentlyContinue
-        Remove-Item env:ftp_proxy -ErrorAction SilentlyContinue
-        Remove-Item $_SAVED_PROXIES_FILE -ErrorAction SilentlyContinue
-        logInfo "Unset all proxies"
-    } elseif ($Arg1 -match '([a-zA-Z0-9]+)(\.[a-zA-Z0-9]+)+' -or (confirm "$Arg1 looks not like a valid host, continue?")) {
-        $env:ALL_PROXY = "socks5://$Arg1"
-        $env:http_proxy = "http://$Arg1"
-        $env:https_proxy = "http://$Arg1"
-        $env:ftp_proxy = "ftp://$Arg1"
-        _saveProxiesToFile
-        logSuccess "Set all proxies to: $Arg1"
+        $endpoint = $Value[0]
+        $Port = $Matches['port']
     }
-    Remove-Item function:_saveProxiesToFile -ErrorAction SilentlyContinue
+
+    if ($Port) {
+        if ($Port -cnotmatch '\A[0-9]{1,5}\z' -or [int]$Port -lt 1 -or [int]$Port -gt 65535) {
+            throw 'Specify a decimal port from 1 to 65535'
+        }
+        $endpoint = $endpoint.Substring(0, $endpoint.LastIndexOf(':') + 1) + [int]$Port
+    }
+
+    $socksProxy = "socks5://$endpoint"
+    $httpProxy = "http://$endpoint"
+    Save-QfigProxySettings $_SAVED_PROXIES_FILE @(
+        "ALL_PROXY=$socksProxy"
+        "http_proxy=$httpProxy"
+        "https_proxy=$httpProxy"
+        "ftp_proxy=$httpProxy"
+    )
+    $env:ALL_PROXY = $socksProxy
+    $env:http_proxy = $httpProxy
+    $env:https_proxy = $httpProxy
+    $env:ftp_proxy = $httpProxy
+    logSuccess "Set proxies to $endpoint"
 }
 
 function direct() { #? curl directly without proxy
